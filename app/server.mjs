@@ -1,4 +1,4 @@
-// Claude Video Maker v1 — local app server (zero dependencies, Node 18+).
+// Claude Video Maker v2 — local app server (zero dependencies, Node 18+).
 // Binds to 127.0.0.1 only. Projects, library and settings live in a user data folder (default: Documents\Claude Video Maker).
 // Generation = the Claude Code CLI (`claude -p`) running inside this repo (the "engine"), using the repo's styles, skills and HyperFrames pipeline.
 import http from "node:http";
@@ -7,12 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import * as TH from "./theme.mjs"; // shared look maths (the browser loads the same file as /theme.js)
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ENGINE = path.resolve(here, "..");
 const E = (...p) => path.join(ENGINE, ...p);
-const VERSION = "1.0.0";
+const VERSION = "2.0.0";
 const rd = (p, d = "") => { try { return fs.readFileSync(p, "utf8").replace(/^﻿/, ""); } catch { return d; } };
 const rj = (p, d) => { try { return JSON.parse(rd(p)); } catch { return d; } };
 const wj = (p, o) => { fs.mkdirSync(path.dirname(p), { recursive: true }); const t = p + ".tmp"; fs.writeFileSync(t, JSON.stringify(o, null, 2)); fs.renameSync(t, p); };
@@ -29,7 +30,7 @@ const DEFAULT_SETTINGS = {
   permission: "acceptEdits", // acceptEdits | bypassPermissions
   gate: true,               // stop at storyboard and wait for approval (repo rule)
   askMode: true,            // Animation Story: Light/Dark must be chosen per project
-  claudePath: "", maxMinutes: 60, keepLogs: true, autoExport: false, language: "bn",
+  claudePath: "", lemoDir: "", maxMinutes: 60, keepLogs: true, autoExport: false, language: "bn",
 };
 const bootCfg = rj(BOOT, {});
 const defaultData = path.join(os.homedir(), "Documents", "Claude Video Maker");
@@ -47,12 +48,44 @@ const ORIGIN = `http://127.0.0.1:${PORT}`;
 // ---------- library ----------
 const seed = rj(path.join(here, "seed", "library.json"), { styles: [], brandKits: [] });
 function loadLibrary() {
-  const lib = rj(D("library", "library.json"), { styles: [], brandKits: [], references: [], assets: [] });
-  for (const k of ["styles", "brandKits", "references", "assets"]) lib[k] = lib[k] || [];
+  const lib = rj(D("library", "library.json"), { styles: [], brandKits: [], references: [], assets: [], filmCombos: [] });
+  for (const k of ["styles", "brandKits", "references", "assets", "filmCombos"]) lib[k] = lib[k] || [];
   for (const k of ["styles", "brandKits"]) for (const s of seed[k] || []) if (!lib[k].some((x) => x.id === s.id)) lib[k].unshift({ ...s, builtin: true });
   return lib;
 }
 const saveLibrary = (lib) => wj(D("library", "library.json"), lib);
+
+// ---------- v2: looks (design tokens), subject palettes, film styles (Lemo-Opuscar) ----------
+const CATALOG = rj(path.join(here, "seed", "styles", "catalog.json"), []);
+const SUBJECTS_SEED = rj(path.join(here, "seed", "subjects.json"), []);
+const FILM_SEED = rj(path.join(here, "seed", "film-styles.json"), []);
+const MIXES_FILE = path.join(process.env.APPDATA || os.homedir(), "UddharStyles", "custom-styles.json"); // shared with Carousel Studio + Resource Hub
+const loadMixes = () => rj(MIXES_FILE, []);
+const allLooks = () => [...CATALOG, ...loadMixes()];
+const subjectsNow = () => { const o = rj(D("library", "subjects.json"), null); return Array.isArray(o) && o.length ? o : SUBJECTS_SEED; };
+const LEMO = () => settings.lemoDir || path.join(path.dirname(ENGINE), "Styles", "Lemo-Opuscar");
+const lemoState = () => { const d = LEMO(); return { dir: d, ready: fs.existsSync(path.join(d, "AGENTS.md")), deps: fs.existsSync(path.join(d, "node_modules")), styles: fs.existsSync(path.join(d, "styles")) }; };
+const filmStyles = () => FILM_SEED.map((f) => ({ id: "film-" + f.slug, kind: "film", slug: f.slug, name: f.name, cn: f.cn, group: f.category, rules: f.summary, line: f.line, film: f.film, uses: f.uses, needs: f.needs, suits: f.suits, spec: path.join(LEMO(), "styles", f.slug, "STYLE.md"), needsMode: false, builtin: true }));
+function resolveStyle(id, lib) {
+  if (!id) return null;
+  let s = lib.styles.find((x) => x.id === id); if (s) return s;
+  s = filmStyles().find((x) => x.id === id); if (s) return s;
+  const c = (lib.filmCombos || []).find((x) => x.id === id);
+  if (c) { const b = filmStyles().find((x) => x.slug === c.base); return { ...c, kind: "film", spec: b?.spec || "", rules: c.notes || "", needsMode: false, needs: b?.needs || [] }; }
+  return null;
+}
+function effectiveLook(p, lib) {
+  const id = p.look?.base; if (!id) return null;
+  const look = allLooks().find((x) => x.id === id); if (!look) return null;
+  const subId = p.look.subject || "";
+  const subj = subId ? subjectsNow().find((x) => x.id === subId) : null;
+  return { look, subj, t: subj ? TH.applySubject(look, subj) : look };
+}
+function writeTheme(p, lib) {
+  const e = effectiveLook(p, lib); const f = path.join(PD(p.id), "theme.css");
+  if (!e) { try { fs.unlinkSync(f); } catch {} return null; }
+  fs.writeFileSync(f, TH.themeCss(e.t)); return f;
+}
 
 // ---------- environment ----------
 function which(cmd) { const r = spawnSync("where.exe", [cmd], { encoding: "utf8" }); return r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : []; }
@@ -67,7 +100,7 @@ function envInfo() {
     version: VERSION, node: process.version, claude, claudeVersion: ver, ffmpeg: ff, bash,
     nvidia: nv.status === 0 ? nv.stdout.trim().split(/\r?\n/)[0] : "", engine: ENGINE,
     engineReady: fs.existsSync(E("node_modules", ".bin", "hyperframes")) && fs.existsSync(E("CLAUDE.md")),
-    dataDir: DATA, platform: process.platform,
+    dataDir: DATA, platform: process.platform, lemo: lemoState(),
   };
 }
 
@@ -80,7 +113,7 @@ function blankProject(name) {
   return {
     schema: 1, id, name: name || "Untitled reel", slug: "CVM-" + slug(name), createdAt: now, updatedAt: now, status: "draft", locked: false, tags: [],
     content: { script: "", storyline: "", files: [] },
-    style: { id: "", mode: "", notes: "" },
+    style: { id: "", mode: "", notes: "" }, subject: "", look: { base: "", subject: "", illustration: "" }, frameNotes: [],
     references: [], brandKit: { id: "uddhar", logoPosition: "top-left", logoSize: 120, watermark: false, intro: false, outro: true, endCard: true },
     assets: [], audio: { voiceover: "", music: "", musicVolume: 0.12, ducking: true },
     output: { platform: "reels", aspect: "9:16", width: 1080, height: 1920, fps: 60, duration: "", captions: true, captionStyle: "bar" },
@@ -92,7 +125,7 @@ function saveProject(p) { p.updatedAt = new Date().toISOString(); wj(path.join(P
 function summary(p) {
   const last = p.versions[p.versions.length - 1];
   const poster = [...p.versions].reverse().find((v) => v.poster);
-  return { id: p.id, name: p.name, status: p.status, style: p.style?.id, mode: p.style?.mode, platform: p.output?.platform, updatedAt: p.updatedAt, createdAt: p.createdAt, versions: p.versions.length, locked: p.locked, tags: p.tags || [], poster: poster ? `/media/p/${p.id}/${poster.poster}` : "", lastNote: last?.status || "" };
+  return { id: p.id, name: p.name, subject: p.subject || "", look: p.look?.base || "", status: p.status, style: p.style?.id, mode: p.style?.mode, platform: p.output?.platform, updatedAt: p.updatedAt, createdAt: p.createdAt, versions: p.versions.length, locked: p.locked, tags: p.tags || [], poster: poster ? `/media/p/${p.id}/${poster.poster}` : "", lastNote: last?.status || "" };
 }
 const listProjects = () => fs.readdirSync(D("projects"), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => loadProject(d.name)).filter(Boolean).map(summary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
@@ -105,7 +138,7 @@ function effective(p) {
   };
 }
 function buildBrief(p, lib) {
-  const st = lib.styles.find((s) => s.id === p.style.id);
+  const st = resolveStyle(p.style.id, lib);
   const bk = lib.brandKits.find((b) => b.id === p.brandKit.id);
   const ef = effective(p);
   const L = [];
@@ -115,10 +148,28 @@ function buildBrief(p, lib) {
   if (p.content.storyline.trim()) L.push("### Storyline / scene direction", "", p.content.storyline.trim(), "");
   if (p.content.files.length) { L.push("### Content files", ""); for (const f of p.content.files) L.push(`- \`${f.path}\`${f.note ? ` — ${f.note}` : ""}`); L.push(""); }
   L.push("## Style", "", `- Style: **${st ? st.name : "(none chosen)"}**${st?.skill ? `  → skill \`${st.skill}\`` : ""}${st?.spec ? `, spec \`${st.spec}\`` : ""}`);
+  if (st?.kind === "film") {
+    const lm = lemoState();
+    L.push(`- This is a **film style from the Lemo-Opuscar library** (code-rendered film). Library root (LIB): \`${lm.dir.replace(/\\/g, "/")}\`. Read \`$LIB/AGENTS.md\`, \`$LIB/DIRECTOR.md\`, \`$LIB/TECHNIQUE.md\` and the style's STYLE.md before anything else.`);
+    if (st.base || st.borrow) {
+      const nm = (slug) => FILM_SEED.find((f) => f.slug === slug)?.name || slug;
+      L.push(`- **Combined style (Film Builder):** base style = ${nm(st.base)} (STYLE.md at \`${filmStyles().find((x) => x.slug === st.base)?.spec.replace(/\\/g, "/")}\`).`);
+      for (const [k, v] of Object.entries(st.borrow || {})) if (v) L.push(`  - take the **${k}** from ${nm(v)} (read \`$LIB/styles/${v}/STYLE.md\`, use only that aspect, keep the base style's essence)`);
+    }
+  }
   if (st?.needsMode) L.push(`- Mode: **${p.style.mode || "NOT CHOSEN"}** (the user already answered the Light/Dark question in the app, do not ask again)`);
   if (st?.rules) L.push(`- Style rules: ${st.rules}`);
   if (p.style.notes) L.push(`- Project style notes: ${p.style.notes}`);
   L.push("");
+  const lk = effectiveLook(p, lib);
+  if (lk || p.subject) {
+    L.push("## Colour theme and look (chosen in the app, follow exactly)", "");
+    if (lk) {
+      L.push(`- Look: **${lk.look.name}**${lk.subj ? `, subject colour **${lk.subj.name}** laid over it` : ""}.`, `- Tokens: ${TH.tokenSpec(lk.t)}`, `- The same tokens as CSS variables are in \`${path.join(PD(p.id), "theme.css").replace(/\\/g, "/")}\` (\`--bg --surface --text --accent ...\`). Use these variables (or these exact hex values) for every colour, border, radius and font; do not invent other colours.`);
+      if (p.look.illustration) { const il = TH.ILLUSTRATIONS.find((i) => i.id === p.look.illustration); if (il) L.push(`- Illustration style: **${il.name}**: ${il.vibe}`); }
+    } else if (p.subject) { const sj = subjectsNow().find((x) => x.id === p.subject); if (sj) L.push(`- Subject colour: ${sj.name}, accent ${sj.accent}, deep ${sj.deep}. Use it as the accent colour family.`); }
+    L.push("");
+  }
   if (p.references.length) {
     L.push("## References (each note says what to take from it)", "");
     for (const r of p.references) L.push(`- ${r.type}: ${r.path || r.url}${r.note ? ` — **take:** ${r.note}` : ""}`);
@@ -132,7 +183,9 @@ function buildBrief(p, lib) {
   const o = p.output;
   L.push("## Output", "", `- Platform ${o.platform}, ${o.aspect}, ${o.width}x${o.height}, ${o.fps} fps${o.duration ? `, target length ${o.duration}` : ""}`, `- Captions: ${o.captions ? `on (${o.captionStyle})` : "off"}`, "");
   if (p.extra.trim()) L.push("## Extra instructions", "", p.extra.trim(), "");
-  L.push("## Engine settings chosen in the app", "", `- GPU: ${ef.gpu} (UDDHAR_GPU env is set; always render through \`bash tools/hf.sh render\`)`, `- Render quality: ${ef.quality}`);
+  const fn = (p.frameNotes || []).filter((x) => x.remove || (x.text || "").trim());
+  if (fn.length) { L.push("## Frame-sheet decisions from the user (the user reviewed the frame sheet)", ""); for (const x of fn) L.push(`- Frame ${x.n}: ${x.remove ? "**REMOVE this frame** " : ""}${(x.text || "").trim()}`); L.push(""); }
+  L.push("## Engine settings chosen in the app", "", `- GPU: ${ef.gpu} (UDDHAR_GPU env is set; ${st?.kind === "film" ? "film styles render with the Lemo tools: encode the final video with NVENC on the NVIDIA GPU" : "always render through \`bash tools/hf.sh render\`"})`, `- Render quality: ${ef.quality}`);
   return L.join("\n");
 }
 function prompts(p, kind, v, extra) {
@@ -144,8 +197,14 @@ function prompts(p, kind, v, extra) {
     `The full brief is at: ${path.join(PD(p.id), "brief.md").replace(/\\/g, "/")} (read it completely).`,
     `Render only with \`bash tools/hf.sh render\` (it applies the GPU choice from the UDDHAR_GPU environment variable). Track the run with tools/run_summary.py like any episode.`,
   ];
-  if (kind === "storyboard") return [...common, `PHASE 1 of 2: produce ONLY the storyboard and the plan (scenes, timing from the voiceover, assets used, open questions) in episodes/${p.slug}/storyboard/storyboard.md and a copy at ${rel("storyboard.md")}. Do not build or render. When done write ${rel("DONE.json")} as {"status":"storyboard","file":"storyboard.md"}.`].join("\n\n");
-  if (kind === "build") return [...common, p.gate ? `PHASE 2 of 2: the user APPROVED the storyboard${extra ? " with these notes: " + extra : ""}. Build and render the final reel now, run the QA checks from the pipeline, and deliver.` : `Produce the whole reel end to end (storyboard, build, render, QA).`, `Copy the final MP4 to ${rel("final.mp4")} and a 1080x1920 poster frame is optional (the app makes one). When done write ${rel("DONE.json")} as {"status":"done","file":"final.mp4","notes":"one-paragraph summary: spec, QA result, open issues"}.`].join("\n\n");
+  const st0 = resolveStyle(p.style.id, loadLibrary());
+  if (st0?.kind === "film") {
+    common.splice(3, 1, `This film uses a Lemo-Opuscar film style. The library is at ${LEMO().replace(/\\/g, "/")} (env LEMO_OPUSCAR_HOME). Follow its AGENTS.md workflow (treatment first, then look, production, self-check) but NON-INTERACTIVELY: all answers are in the brief, ask nothing. Put the film project in episodes/${p.slug}/ inside this repo (not inside the library; never edit the library's core/ or styles/). Run the library tools from the library root with absolute project paths. Output ${p.output.width}x${p.output.height} at ${p.output.fps} fps unless the style forces another. Brand rules still apply: official Uddhar logo (never redrawn), fixed Hind Siliguri for Bangla (assets/brand/fonts). GPU rule: final encode with an NVENC encoder (h264_nvenc) on the NVIDIA GPU, never libx264, unless the brief says GPU cpu; if the system ffmpeg cannot do NVENC, use another ffmpeg that can and say so in DONE.json notes.`);
+  }
+  const st = resolveStyle(p.style.id, loadLibrary());
+  const sheetSpec = `Write ${rel("frames.json")} (valid JSON, UTF-8) with this shape: {"logline":"one sentence","totalSec":number,"language":"bn|en","frames":[{"n":1,"t":"0:00","dur":4,"scene":"short scene name","narration":"the exact line spoken in this frame (script words, not rewritten)","onScreen":"the text shown on screen","visual":"what the viewer sees, one or two sentences","camera":"camera / motion","sound":"sfx / music cue","still":"frames/01.jpg"}],"openQuestions":["only real blockers"]}. 6 to 14 key frames that together cover the whole reel in order; the durations add up to totalSec. "still" is optional: if you can render a real still of that moment cheaply (a style frame, hyperframes snapshot, or the Lemo still tool) save it as ${rel("frames")}/NN.jpg (1080 wide max) and set "still"; otherwise leave it out and the app draws a themed placeholder. The user reviews this sheet before anything is produced.`;
+  if (kind === "storyboard") return [...common, `PHASE 1 of 2 (FRAME SHEET): produce ONLY the plan: the scenes, timing from the voiceover, assets used, and the frame sheet. Do not build or render the video${st?.kind === "film" ? " (rendering the key stills is allowed and wanted)" : ""}. ${sheetSpec}`, `Also write the readable plan to episodes/${p.slug}/storyboard/storyboard.md with a copy at ${rel("storyboard.md")}.${Array.isArray(extra) && extra.length ? "\n\nThis is a REVISION of the frame sheet. The user asked for these changes, apply them to the plan and rewrite both files:\n" + extra.map((f, i) => `${i + 1}. ${f.n ? `[frame ${f.n}] ` : ""}${f.text}`).join("\n") : ""}`, `When done write ${rel("DONE.json")} as {"status":"storyboard","file":"storyboard.md"}.`].join("\n\n");
+  if (kind === "build") return [...common, p.gate ? `PHASE 2 of 2: the user APPROVED the frame sheet${extra ? " with these notes: " + extra : ""} (see "Frame-sheet decisions" in the brief: removed frames must not appear, comments must be applied). Build and render the final reel now, keep it consistent with the approved frames.json, run the QA checks from the pipeline, and deliver.` : `Produce the whole reel end to end (storyboard, build, render, QA).`, `Copy the final MP4 to ${rel("final.mp4")} and a 1080x1920 poster frame is optional (the app makes one). When done write ${rel("DONE.json")} as {"status":"done","file":"final.mp4","notes":"one-paragraph summary: spec, QA result, open issues"}.`].join("\n\n");
   const prev = p.versions.filter((x) => x.file).slice(-1)[0];
   return [...common, `REVISION of version v${prev ? prev.n : "?"} (episode folder episodes/${p.slug}/ already exists with the sources). Change ONLY what the feedback below asks for; keep everything else identical, then re-render.`, "Feedback:", ...extra.map((f, i) => `${i + 1}. ${f.scene ? `[scene ${f.scene}] ` : ""}${f.time ? `[at ${f.time}] ` : ""}${f.text}`), `Copy the new final MP4 to ${rel("final.mp4")}. Then write ${rel("DONE.json")} as {"status":"done","file":"final.mp4","notes":"what changed"}.`].join("\n\n");
 }
@@ -172,6 +231,7 @@ function startRun(p, kind, extra) {
   if (!info.claude) throw new Error("Claude Code CLI not found. Install it, or set its path in Settings.");
   const lib = loadLibrary();
   const ef = effective(p);
+  writeTheme(p, lib);
   fs.writeFileSync(path.join(PD(p.id), "brief.md"), buildBrief(p, lib));
   const n = kind === "build" && p.versions.length && p.versions[p.versions.length - 1].kind === "storyboard" && p.versions[p.versions.length - 1].status === "storyboard-ready" ? p.versions[p.versions.length - 1].n : (p.versions.at(-1)?.n || 0) + 1;
   let v = p.versions.find((x) => x.n === n);
@@ -183,9 +243,12 @@ function startRun(p, kind, extra) {
   p.status = "generating"; p.gateOn = ef.gate; saveProject(p);
   const prompt = prompts({ ...p, gate: ef.gate }, kind, v, extra);
   const args = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", ef.permission, "--allowedTools", "Bash", "Edit", "Write", "Read", "Glob", "Grep", "--add-dir", PD(p.id)];
+  const stSel = resolveStyle(p.style.id, lib);
+  if (stSel?.kind === "film" && fs.existsSync(LEMO())) args.push("--add-dir", LEMO());
   if (ef.model) args.push("--model", ef.model);
   if (ef.effort) args.push("--effort", ef.effort);
-  const env = { ...process.env, UDDHAR_GPU: ef.gpu, CVM_QUALITY: ef.quality, CVM_PROJECT: p.id, HYPERFRAMES_NO_TELEMETRY: "1" };
+  if (stSel?.kind === "film" && ef.gpu === "nvidia") pinGpu();
+  const env = { ...process.env, UDDHAR_GPU: ef.gpu, CVM_QUALITY: ef.quality, CVM_PROJECT: p.id, HYPERFRAMES_NO_TELEMETRY: "1", LEMO_OPUSCAR_HOME: LEMO() };
   const proc = spawn(info.claude, args, { cwd: ENGINE, env, shell: /\.(cmd|bat)$/i.test(info.claude), windowsHide: true });
   const run = { projectId: p.id, n, kind, status: "running", proc, lines: [], started: Date.now(), result: null, stderr: "" };
   runs.set(p.id, run);
@@ -236,6 +299,11 @@ function startRun(p, kind, extra) {
   proc.stdin.end(prompt);
   return { n };
 }
+// Windows per-app GPU preference: every capture browser (chrome-headless-shell) on the high-performance (NVIDIA) GPU, same rule as tools/hf.sh
+function pinGpu() {
+  const ps = String.raw`$k="HKCU:\Software\Microsoft\DirectX\UserGpuPreferences"; if(-not(Test-Path $k)){New-Item $k -Force|Out-Null}; foreach($r in @("$env:USERPROFILE\.cache\hyperframes","$env:LOCALAPPDATA\ms-playwright","$env:USERPROFILE\.cache\puppeteer")){ if(Test-Path $r){ Get-ChildItem $r -Recurse -Include chrome-headless-shell.exe,chrome.exe -ErrorAction SilentlyContinue | ForEach-Object { Set-ItemProperty $k $_.FullName "GpuPreference=2;" } } }`;
+  try { spawnSync("powershell.exe", ["-NoProfile", "-EncodedCommand", Buffer.from(ps, "utf16le").toString("base64")], { stdio: "ignore", timeout: 30000 }); } catch {}
+}
 function stopRun(id) {
   const r = runs.get(id);
   if (!r?.proc) return false;
@@ -258,6 +326,53 @@ function doExport(p, n) {
   return targets;
 }
 
+// ---------- v2: install Lemo tools, AI style generator ----------
+let lemoJob = null;
+function startLemoSetup() {
+  const lm = lemoState();
+  if (lemoJob?.status === "running") throw new Error("Setup is already running.");
+  const info = envInfo(); const bash = info.bash || "bash";
+  // the repo carries a copy of the library's own setup script: it clones the library if missing, then installs the core tools
+  const script = E(".claude", "skills", "lemo-opuscar", "scripts", "setup.sh").split(path.sep).join("/");
+  if (!fs.existsSync(script)) throw new Error("Setup script missing: " + script);
+  fs.mkdirSync(path.dirname(lm.dir), { recursive: true });
+  lemoJob = { status: "running", lines: [] };
+  const pr = spawn(bash, [script, "deps"], { cwd: ENGINE, env: { ...process.env, LEMO_OPUSCAR_HOME: lm.dir }, windowsHide: true });
+  const add = (c) => String(c).split(/\r?\n/).filter(Boolean).forEach((l) => { lemoJob.lines.push(l.slice(0, 300)); if (lemoJob.lines.length > 400) lemoJob.lines.shift(); });
+  pr.stdout.on("data", add); pr.stderr.on("data", add);
+  pr.on("close", (c) => { lemoJob.status = c === 0 ? "done" : "failed"; lemoJob.lines.push("exit " + c); });
+  pr.on("error", (e) => { lemoJob.status = "failed"; lemoJob.lines.push(String(e)); });
+  return { started: true };
+}
+// Describe a look or a film style in words -> Claude returns design tokens + a film-style recipe (JSON). One short, tool-less call.
+async function aiStyle(b) {
+  const info = envInfo(); if (!info.claude) throw new Error("Claude Code CLI not found.");
+  const text = String(b.prompt || "").trim().slice(0, 1500); if (!text) throw new Error("Describe the style first.");
+  const films = FILM_SEED.map((f) => `${f.slug} = ${f.name} (${f.category}): ${f.summary.slice(0, 90)}`).join("\n");
+  const prompt = `You design looks for short educational Bangla/English reels (Uddhar brand: navy #101B49, orange #F2530F, cream #FEEEE7, fonts Hind Siliguri + Plus Jakarta Sans). The user describes the video style they want:
+
+"""${text}"""
+
+Reply with ONE JSON object and nothing else (no markdown fence):
+{"name":"short name","look":{"mode":"light|dark","bg":"#hex","surface":"#hex","text":"#hex","muted":"#hex","accent":"#hex","accent2":"#hex","accent3":"#hex","onAccent":"#hex","border":"#hex","bw":0-6,"radius":0-40,"shadow":null or {"x":n,"y":n,"blur":n,"spread":0,"color":"#hex"},"glow":null,"head":"font name","headWeight":700,"headTransform":"none|uppercase","headLs":-0.01,"body":"font name","bodyWeight":500},"film":{"base":"<one slug from the list>","borrow":{"motion":"<slug or empty>","sound":"<slug or empty>","type":"<slug or empty>","color":"<slug or empty>"},"notes":"3-5 plain sentences: pacing, camera, transitions, captions, what to avoid"},"why":"one sentence"}
+Text must stay readable (contrast). Film slugs MUST come from this list:
+${films}`;
+  const out = await new Promise((ok, no) => {
+    const pr = spawn(info.claude, ["-p", "--output-format", "text", "--disallowedTools", "Bash", "Edit", "Write", "Read", "Glob", "Grep", "WebFetch", "WebSearch"], { cwd: ENGINE, windowsHide: true, shell: /\.(cmd|bat)$/i.test(info.claude) });
+    let o = "", e = ""; pr.stdout.on("data", (c) => (o += c)); pr.stderr.on("data", (c) => (e += c));
+    const t = setTimeout(() => { try { pr.kill(); } catch {} no(new Error("Timed out")); }, 180000);
+    pr.on("close", (c) => { clearTimeout(t); c === 0 ? ok(o) : no(new Error(e.slice(0, 300) || "exit " + c)); }); pr.on("error", no); pr.stdin.end(prompt);
+  });
+  const m = /\{[\s\S]*\}/.exec(out); if (!m) throw new Error("Claude did not return JSON. Try again.");
+  const j = JSON.parse(m[0]); const L = j.look || {};
+  for (const k of ["bg", "surface", "text", "muted", "accent", "accent2", "accent3", "onAccent", "border"]) if (!TH.rgb(L[k])) L[k] = k === "bg" ? "#FEEEE7" : k === "surface" ? "#FFFFFF" : k === "text" || k === "border" ? "#101B49" : k === "muted" ? "#5B6285" : k === "onAccent" ? "#FFFFFF" : "#F2530F";
+  L.mode = L.mode === "dark" ? "dark" : "light"; L.bw = Math.max(0, Math.min(8, +L.bw || 0)); L.radius = Math.max(0, Math.min(48, +L.radius || 0));
+  L.head = L.head || "Hind Siliguri"; L.body = L.body || "Plus Jakarta Sans"; L.headWeight = +L.headWeight || 700; L.bodyWeight = +L.bodyWeight || 500; L.headTransform = L.headTransform || "none"; L.headLs = L.headLs ?? -0.01;
+  const known = new Set(FILM_SEED.map((f) => f.slug)); const F = j.film || {}; if (!known.has(F.base)) F.base = "whiteboard";
+  F.borrow = Object.fromEntries(Object.entries(F.borrow || {}).filter(([, v]) => known.has(v)));
+  return { name: String(j.name || "AI style").slice(0, 60), look: L, film: F, why: String(j.why || "") };
+}
+
 // ---------- native dialogs / opening ----------
 function browse(kind, multi, filter) {
   const ps = kind === "folder"
@@ -277,7 +392,7 @@ function openWindow() {
 function check(p) {
   const lib = loadLibrary(), info = envInfo(), ef = effective(p);
   const errors = [], warns = [], items = [];
-  const st = lib.styles.find((s) => s.id === p.style.id);
+  const st = resolveStyle(p.style.id, lib);
   const ex = (f) => { try { return fs.existsSync(f); } catch { return false; } };
   const item = (group, label, ok, detail) => items.push({ group, label, ok, detail });
   if (!p.content.script.trim() && !p.content.storyline.trim() && !p.content.files.length) errors.push("Content is empty: add a script, a storyline or files.");
@@ -294,13 +409,24 @@ function check(p) {
   if (!info.claude) errors.push("Claude Code CLI not found (Settings → Claude path).");
   if (!info.engineReady) errors.push("Engine not ready: run `npm install` in the engine folder (" + ENGINE + ").");
   if (!info.bash) warns.push("bash (Git for Windows) not found: the render script tools/hf.sh needs it.");
+  if (st?.kind === "film") {
+    const lm = lemoState();
+    item("Film engine", `Lemo-Opuscar library ${lm.ready ? "found" : "NOT FOUND"} · tools ${lm.deps ? "installed" : "not installed yet"}`, lm.ready);
+    if (!lm.ready) errors.push("Lemo-Opuscar library not found at " + lm.dir + " (Settings → Film engine folder).");
+    else if (!lm.deps) warns.push("Film tools (Node packages, browser, Python) are not installed yet: Claude will install them on the first run (several minutes). Use Settings → Film engine → Install tools to do it now.");
+    if ((st.needs || []).length) warns.push(`${st.name} needs an image generator (${st.needs.join(", ")}) that is not part of this app. Check the style's STYLE.md before generating.`);
+  }
+  const lk = effectiveLook(p, lib);
+  item("Look", lk ? `${lk.look.name}${lk.subj ? " + " + lk.subj.short : ""}` : (p.subject ? "subject colour only" : "no colour theme (the style's own colours)"), true);
+  const past = p.versions.filter((v) => v.cost != null && v.kind !== "storyboard");
+  const estimate = past.length ? { avgCost: past.reduce((a, v) => a + (+v.cost || 0), 0) / past.length, avgMin: past.reduce((a, v) => a + (v.activeMs || 0), 0) / past.length / 60000, runs: past.length } : null;
   if (lockState(p.id)) errors.push("This project is locked by a running generation.");
   if (p.locked) errors.push("Project is locked (unlock it on the dashboard or in the Composer header).");
-  return { ok: !errors.length, errors, warns, items };
+  return { ok: !errors.length, errors, warns, items, estimate };
 }
 
 // ---------- http ----------
-const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".woff2": "font/woff2", ".mp4": "video/mp4", ".md": "text/plain; charset=utf-8" };
+const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".woff2": "font/woff2", ".mp4": "video/mp4", ".md": "text/plain; charset=utf-8" };
 const TOKEN = uid(16);
 const send = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
 function body(req, limit = 4e6) { return new Promise((ok, no) => { let b = ""; req.on("data", (c) => { b += c; if (b.length > limit) { no(new Error("too big")); req.destroy(); } }); req.on("end", () => { try { ok(b ? JSON.parse(b) : {}); } catch (e) { no(e); } }); }); }
@@ -331,6 +457,7 @@ const server = http.createServer(async (req, res) => {
         if (!inside(E("preview"), f) || f.includes(path.join("preview", "app"))) { res.writeHead(404); return res.end("Not found"); }
         return serveFile(req, res, f);
       }
+      if (P === "/theme.js") return serveFile(req, res, path.join(here, "theme.mjs"));
       const rel = decodeURIComponent(P === "/" ? "/index.html" : P);
       const f = path.normalize(path.join(here, "public", rel));
       if (!inside(path.join(here, "public"), f)) { res.writeHead(404); return res.end("Not found"); }
@@ -371,16 +498,22 @@ const server = http.createServer(async (req, res) => {
       return serveFile(req, res, f, { "content-disposition": `attachment; filename="${path.basename(f)}"` });
     }
     // ---- app API ----
-    if (P === "/api/state") return send(res, 200, { settings, library: loadLibrary(), projects: listProjects(), env: envInfo(), running: [...runs.values()].filter((r) => r.status === "running").map((r) => r.projectId) });
+    if (P === "/api/state") return send(res, 200, { settings, library: loadLibrary(), looks: allLooks(), subjects: subjectsNow(), film: filmStyles(), filmCats: [...new Set(FILM_SEED.map((f) => f.category))], projects: listProjects(), env: envInfo(), running: [...runs.values()].filter((r) => r.status === "running").map((r) => r.projectId) });
     if (P === "/api/settings" && req.method === "PUT") {
       const b = await body(req); const old = DATA;
       for (const k of Object.keys(DEFAULT_SETTINGS)) if (k in b && k !== "port") settings[k] = b[k];
       if (b.dataDir && b.dataDir !== old) { fs.mkdirSync(b.dataDir, { recursive: true }); wj(BOOT, { dataDir: b.dataDir }); settings.dataDir = old; }
       saveSettings(); return send(res, 200, { settings, restart: !!(b.dataDir && b.dataDir !== old) });
     }
-    if (P === "/api/library" && req.method === "PUT") { const b = await body(req, 2e7); const lib = loadLibrary(); for (const k of ["styles", "brandKits", "references", "assets"]) if (Array.isArray(b[k])) lib[k] = b[k]; saveLibrary(lib); return send(res, 200, loadLibrary()); }
+    if (P === "/api/library" && req.method === "PUT") { const b = await body(req, 2e7); const lib = loadLibrary(); for (const k of ["styles", "brandKits", "references", "assets", "filmCombos"]) if (Array.isArray(b[k])) lib[k] = b[k]; saveLibrary(lib); return send(res, 200, loadLibrary()); }
+    if (P === "/api/mixes" && req.method === "PUT") { const b = await body(req); const list = (b.mixes || []).filter((x) => x && x.id && x.name).map((x) => ({ ...x, group: "My mixes", custom: true })); wj(MIXES_FILE, list); return send(res, 200, { looks: allLooks() }); }
+    if (P === "/api/subjects" && req.method === "PUT") { const b = await body(req); if (b.reset) { try { fs.unlinkSync(D("library", "subjects.json")); } catch {} } else if (Array.isArray(b.subjects)) wj(D("library", "subjects.json"), b.subjects); return send(res, 200, { subjects: subjectsNow() }); }
+    if (P === "/api/lemo" && req.method === "GET") return send(res, 200, { ...lemoState(), job: lemoJob ? { status: lemoJob.status, lines: lemoJob.lines.slice(-40) } : null });
+    if (P === "/api/lemo/setup" && req.method === "POST") { try { return send(res, 200, startLemoSetup()); } catch (e) { return send(res, 409, { message: String(e.message || e) }); } }
+    if (P === "/api/ai/style" && req.method === "POST") { const b = await body(req); try { return send(res, 200, await aiStyle(b)); } catch (e) { return send(res, 400, { message: String(e.message || e) }); } }
     if (P === "/api/projects" && req.method === "POST") {
       const b = await body(req); let p = blankProject(b.name);
+      if (b.init && typeof b.init === "object") for (const k of ["style", "look", "subject", "output", "brandKit", "extra", "content"]) if (b.init[k] !== undefined) p[k] = typeof b.init[k] === "object" && !Array.isArray(b.init[k]) ? { ...p[k], ...b.init[k] } : b.init[k];
       if (b.from) { const src = loadProject(b.from); if (src) { p = { ...JSON.parse(JSON.stringify(src)), id: p.id, name: (b.name || src.name + " (copy)"), slug: "CVM-" + slug(b.name || src.name + "-copy") + "-" + uid(2), createdAt: p.createdAt, updatedAt: p.createdAt, status: "draft", locked: false, versions: [], storyboardApproved: false }; } }
       fs.mkdirSync(PD(p.id), { recursive: true }); saveProject(p); return send(res, 200, p);
     }
@@ -395,8 +528,9 @@ const server = http.createServer(async (req, res) => {
       if (act === "brief") return send(res, 200, { text: buildBrief(p, loadLibrary()) });
       if (act === "generate" && req.method === "POST") {
         const b = await body(req); const ck = check(p); if (!ck.ok && b.kind !== "revise") return send(res, 400, { message: ck.errors[0], check: ck });
+        if (Array.isArray(b.frameNotes)) { p.frameNotes = b.frameNotes; saveProject(p); }
         if (b.kind === "build" && b.approvalNote !== undefined) { p.storyboardApproved = true; saveProject(p); }
-        try { return send(res, 200, startRun(loadProject(id), b.kind, b.kind === "revise" ? b.feedback : b.approvalNote || "")); } catch (e) { return send(res, 409, { message: String(e.message || e) }); }
+        try { return send(res, 200, startRun(loadProject(id), b.kind, b.kind === "revise" || b.kind === "storyboard" ? b.feedback || [] : b.approvalNote || "")); } catch (e) { return send(res, 409, { message: String(e.message || e) }); }
       }
       if (act === "stop") return send(res, 200, { stopped: stopRun(id) });
       if (act === "run") {
@@ -404,11 +538,16 @@ const server = http.createServer(async (req, res) => {
         if (!r) return send(res, 200, { status: "idle", lines: [], total: 0 });
         return send(res, 200, { status: r.status, kind: r.kind, n: r.n, total: r.lines.length, lines: r.lines.slice(since), elapsed: Date.now() - r.started });
       }
+      if (act === "frames") {
+        const cand = [...p.versions].reverse().filter((x) => x.kind === "storyboard" || x.kind === "build");
+        for (const v of cand) { const f = path.join(PD(id), "versions", "v" + v.n, "frames.json"); if (fs.existsSync(f)) { const j = rj(f, null); if (j && Array.isArray(j.frames)) { j.frames.forEach((fr) => { if (fr.still) { const sp = path.join(PD(id), "versions", "v" + v.n, fr.still); fr.stillUrl = fs.existsSync(sp) ? `/media/p/${id}/versions/v${v.n}/${fr.still.replace(/\\/g, "/")}` : ""; } }); return send(res, 200, { n: v.n, status: v.status, sheet: j, notes: p.frameNotes || [] }); } } }
+        return send(res, 200, { n: null, sheet: null, notes: p.frameNotes || [] });
+      }
       if (act === "storyboard") { const v = [...p.versions].reverse().find((x) => x.kind === "storyboard" || x.status === "storyboard-ready" || x.kind === "build"); const f = v && path.join(PD(id), "versions", "v" + v.n, "storyboard.md"); const alt = E("episodes", p.slug, "storyboard", "storyboard.md"); return send(res, 200, { text: rd(f && fs.existsSync(f) ? f : alt) }); }
       if (act === "export") { const b = await body(req); try { const t = doExport(p, b.n); return send(res, 200, { targets: t }); } catch (e) { return send(res, 400, { message: String(e.message) }); } }
       if (act === "versiondel" && req.method === "POST") { const b = await body(req); p.versions = p.versions.filter((v) => v.n !== b.n); saveProject(p); return send(res, 200, { ok: true }); }
       if (act === "savestyle" && req.method === "POST") {
-        const b = await body(req); const v = p.versions.find((x) => x.n === b.n); const lib = loadLibrary(); const st0 = lib.styles.find((s) => s.id === p.style.id);
+        const b = await body(req); const v = p.versions.find((x) => x.n === b.n); const lib = loadLibrary(); const st0 = resolveStyle(p.style.id, lib);
         const sid = "my-" + slug(b.name) + "-" + uid(2); let thumb = "";
         if (v?.poster) { fs.copyFileSync(path.join(PD(id), v.poster), D("library", "thumbs", sid + ".jpg")); thumb = `/media/lib/${sid}.jpg`; }
         lib.styles.push({ id: sid, name: b.name, builtin: false, base: p.style.id, skill: st0?.skill || "", spec: st0?.spec || "", needsMode: !!st0?.needsMode, mode: p.style.mode, rules: [b.notes, st0?.rules, p.style.notes].filter(Boolean).join(" | "), refs: p.references.map((r) => ({ ...r })), thumb, from: { project: p.id, version: b.n }, createdAt: new Date().toISOString() });

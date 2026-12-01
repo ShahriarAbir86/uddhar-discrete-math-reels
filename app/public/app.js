@@ -1,4 +1,5 @@
-// Claude Video Maker v1 — front end (vanilla JS, no build step)
+// Claude Video Maker v2 — front end (vanilla JS ES module, no build step)
+import { initLab, renderLab, renderFilm, labActions, lookPane, bindLookPane, frameMock, effective, lookById, filmById, filmCard, openFilmPicker, openLookPicker, lookMini } from "./lab.js";
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const api = async (path, method = "GET", body) => {
@@ -30,9 +31,12 @@ const ic = (n) => ({
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
   bolt: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg>',
+  palette: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-1 1.6-2.2-.4-1.2.3-2.3 1.6-2.3H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg>',
+  film: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
+  grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
 }[n] || "");
 
-let S = { settings: {}, library: { styles: [], brandKits: [], references: [], assets: [] }, projects: [], env: {}, running: [] };
+let S = { settings: {}, library: { styles: [], brandKits: [], references: [], assets: [], filmCombos: [] }, looks: [], subjects: [], film: [], filmCats: [], projects: [], env: {}, running: [] };
 let P = null;        // current project
 let route = { name: "home" };
 let sec = "content"; // composer section
@@ -40,11 +44,20 @@ let tab = "preview"; // result tab
 let sel = null;      // selected version number
 let cmp = [null, null];
 let poll = null, logSince = 0, runInfo = null;
-let filter = { q: "", style: "", status: "", sort: "new" };
+let filter = { q: "", style: "", status: "", sort: "new", subject: "" };
 let libTab = "styles";
+let sty = { q: "", g: "" };   // style picker filter inside a project
 
+const TEMPLATES = [
+  { id: "blank", name: "Blank", desc: "Start empty and choose everything yourself.", init: {} },
+  { id: "explainer", name: "Concept explainer", desc: "Whiteboard, one idea per scene, 9:16.", init: { style: { id: "whiteboard" }, look: { base: "uddhar-light" } } },
+  { id: "roadmap", name: "Roadmap / steps", desc: "GuideBook text animation, numbered steps.", init: { style: { id: "guidebook", mode: "light" }, look: { base: "uddhar-guidebook" } } },
+  { id: "story", name: "Story / career", desc: "Animation Story with a hero (pick Light/Dark).", init: { style: { id: "animation-story" }, look: { base: "uddhar-light" } } },
+  { id: "news", name: "Data / news short", desc: "Caption News film style, sound-off friendly.", init: { style: { id: "film-caption-news" } } },
+  { id: "yt", name: "YouTube explainer 16:9", desc: "Whiteboard, 1920×1080, 30 fps.", init: { style: { id: "whiteboard" }, look: { base: "uddhar-light" }, output: { platform: "youtube", aspect: "16:9", width: 1920, height: 1080, fps: 30 } } },
+];
 const SECTIONS = [
-  ["content", "Content", "file"], ["style", "Style", "brush"], ["references", "References", "link"], ["brand", "Brand Kit", "badge"],
+  ["content", "Content", "file"], ["style", "Style", "brush"], ["look", "Look & Colour", "palette"], ["references", "References", "link"], ["brand", "Brand Kit", "badge"],
   ["assets", "Special Assets", "star"], ["audio", "Audio", "mic"], ["output", "Output", "out"], ["engine", "Engine & Render", "chip"], ["extra", "Extra Instructions", "note"],
 ];
 
@@ -56,7 +69,10 @@ const base = (p) => String(p || "").split(/[\\/]/).pop();
 const ago = (iso) => { if (!iso) return ""; const d = new Date(iso); return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); };
 const dur = (ms) => { if (!ms && ms !== 0) return "—"; const s = Math.round(ms / 1000); return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`; };
 const num = (n) => (n == null ? "—" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
-const styleOf = (id) => S.library.styles.find((s) => s.id === id);
+const pv = (s) => (s.preview ? `<video class="pv" src="${s.preview}" muted loop playsinline preload="none"></video><span class="pvb">▶ preview</span>` : "");
+const comboToStyle = (c) => { const b = S.film.find((f) => f.slug === c.base); return { ...c, kind: "film", group: "My combos", rules: c.notes || "", spec: b?.spec || "", needsMode: false, needs: b?.needs || [] }; };
+const styleOf = (id) => S.library.styles.find((s) => s.id === id) || S.film.find((f) => f.id === id) || (S.library.filmCombos || []).filter((c) => c.id === id).map(comboToStyle)[0];
+const lookOf = (P0) => (P0.look?.base ? effective(P0.look.base, P0.look.subject) : null) || (P0.look?.subject ? effective("uddhar-light", P0.look.subject) : null);
 function toast(msg, bad) { const t = document.createElement("div"); t.className = "toast glass"; t.style.borderColor = bad ? "var(--bad)" : "rgba(110,231,168,.5)"; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 4200); }
 let saveT = null, saving = false;
 function dirty() { clearTimeout(saveT); saveT = setTimeout(saveNow, 600); }
@@ -69,10 +85,11 @@ async function loadProject(id) { const r = await api("/api/project/" + id); P = 
 // ---------- shell ----------
 function renderRail() {
   const e = S.env || {}; const running = (S.running || []).length;
-  const items = [["home", "Projects", "home"], ["library", "Library", "lib"], ["desk", "Review Desk", "desk"], ["guide", "Guide", "note"], ["settings", "Settings", "cog"]];
+  const items = [["home", "Projects", "home"], ["library", "Library", "lib"], ["lab", "Styles Lab", "palette"], ["film", "Film Styles", "film"], ["desk", "Review Desk", "desk"], ["guide", "Guide", "note"], ["settings", "Settings", "cog"]];
   $("#rail").innerHTML = `
-    <div class="brand"><img src="logo.svg" alt="Uddhar"><div><b>Claude Video Maker</b><span>Version 1 · Uddhar</span></div></div>
+    <div class="brand"><img src="logo.svg" alt="Uddhar"><div><b>Claude Video Maker</b><span>Version 2 · Uddhar</span></div></div>
     ${items.map(([k, l, i]) => `<button class="nav ${route.name === k || (k === "home" && ["composer", "result"].includes(route.name)) ? "on" : ""}" data-act="go" data-to="${k === "home" ? "" : k}">${ic(i)}<span>${l}</span></button>`).join("")}
+    <button class="nav kbd" data-act="palette">${ic("grid")}<span>Quick jump</span><kbd>Ctrl K</kbd></button>
     <div class="foot">
       <div style="margin-bottom:8px;color:var(--cream);font-weight:600">Developed by Kazi Md. Shahriar</div>
       <div><i class="dot ${running ? "run" : e.claude ? "ok" : "bad"}"></i>${running ? "Generating…" : e.claude ? "Claude ready" : "Claude CLI missing"}</div>
@@ -85,14 +102,14 @@ function parseRoute() {
   const h = location.hash.replace(/^#\/?/, ""); const p = h.split("/");
   if (!h) route = { name: "home" };
   else if (p[0] === "p") route = { name: p[2] === "result" ? "result" : "composer", id: p[1] };
-  else route = { name: p[0] };
+  else route = { name: p[0], sub: p[1] };
 }
 async function render() {
   parseRoute(); clearInterval(poll); poll = null; $("#view").style.padding = "";
   try { await refresh(); } catch (e) { $("#view").innerHTML = `<div class="glass pane"><h2>App server not reachable</h2><p class="muted">${esc(e.message)}</p></div>`; return; }
   if (route.id) { try { const r = await loadProject(route.id); runInfo = r.run; } catch { P = null; return go(""); } } else P = null;
   renderRail();
-  const v = { home: viewHome, composer: viewComposer, result: viewResult, library: viewLibrary, desk: viewDesk, guide: viewGuide, settings: viewSettings }[route.name] || viewHome;
+  const v = { home: viewHome, composer: viewComposer, result: viewResult, library: viewLibrary, lab: () => renderLab($("#top"), $("#view"), route.sub), film: () => renderFilm($("#top"), $("#view"), route.sub), desk: viewDesk, guide: viewGuide, settings: viewSettings }[route.name] || viewHome;
   v(); bindAll();
 }
 window.addEventListener("hashchange", render);
@@ -100,17 +117,18 @@ window.addEventListener("hashchange", render);
 // ---------- dashboard ----------
 function viewHome() {
   $("#top").innerHTML = `<div class="grow"><h1>Projects</h1><div class="muted sm">Every reel is a project. All inputs live in its project.json.</div></div><button class="btn pri" data-act="newProject">${ic("plus")} New Project</button>`;
-  let list = S.projects.filter((p) => (!filter.q || p.name.toLowerCase().includes(filter.q.toLowerCase())) && (!filter.style || p.style === filter.style) && (!filter.status || p.status === filter.status));
+  let list = S.projects.filter((p) => (!filter.q || p.name.toLowerCase().includes(filter.q.toLowerCase())) && (!filter.style || (filter.style === "__film" ? /^(film|combo)-/.test(p.style || "") : p.style === filter.style)) && (!filter.subject || p.subject === filter.subject) && (!filter.status || p.status === filter.status));
   list = list.sort((a, b) => (filter.sort === "name" ? a.name.localeCompare(b.name) : filter.sort === "old" ? a.updatedAt.localeCompare(b.updatedAt) : b.updatedAt.localeCompare(a.updatedAt)));
   const card = (p) => `<div class="card glass" data-act="open" data-id="${p.id}">
     <div class="thumb">${p.poster ? `<img src="${p.poster}" alt="">` : ic("play")}<span class="badge chip ${p.status}">${p.status === "generating" ? "● " : ""}${p.status}</span></div>
     <div class="x"><button class="btn sm" data-act="dupProject" data-id="${p.id}" title="Duplicate">${ic("copy")}</button><button class="btn sm danger" data-act="delProject" data-id="${p.id}" title="Delete">${ic("trash")}</button></div>
     <div class="t">${p.locked ? ic("lock").replace("<svg", '<svg width="13" height="13" style="vertical-align:-2px"') + " " : ""}${esc(p.name)}</div>
-    <div class="meta muted sm"><span>${esc(styleOf(p.style)?.name || "No style")}${p.mode ? " · " + p.mode : ""}</span><span>${p.versions} ver · ${ago(p.updatedAt)}</span></div></div>`;
+    <div class="meta muted sm"><span>${p.subject ? `<i class="sdot" style="background:${(S.subjects.find((x) => x.id === p.subject) || {}).accent || "#999"}" title="${esc(p.subject)}"></i>` : ""}${esc(styleOf(p.style)?.name || "No style")}${p.mode ? " · " + p.mode : ""}</span><span>${p.versions} ver · ${ago(p.updatedAt)}</span></div></div>`;
   $("#view").innerHTML = `
     <div class="toolbar">
       <input type="search" placeholder="Search projects" value="${esc(filter.q)}" data-filter="q">
-      <select data-filter="style"><option value="">All styles</option>${S.library.styles.map((s) => `<option value="${s.id}" ${filter.style === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+      <select data-filter="style"><option value="">All styles</option><option value="__film" ${filter.style === "__film" ? "selected" : ""}>Film styles (any)</option>${S.library.styles.map((s) => `<option value="${s.id}" ${filter.style === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+      <select data-filter="subject"><option value="">All subjects</option>${S.subjects.map((s) => `<option value="${s.id}" ${filter.subject === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
       <select data-filter="status"><option value="">All status</option>${["draft", "generating", "generated", "exported"].map((s) => `<option ${filter.status === s ? "selected" : ""}>${s}</option>`).join("")}</select>
       <select data-filter="sort"><option value="new" ${filter.sort === "new" ? "selected" : ""}>Newest first</option><option value="old" ${filter.sort === "old" ? "selected" : ""}>Oldest first</option><option value="name" ${filter.sort === "name" ? "selected" : ""}>Name</option></select>
       <span class="grow"></span>${S.projects.length ? "" : `<button class="btn" data-act="importEps">${ic("dl")} Import EP01/EP02 from earlier work</button>`}
@@ -124,6 +142,7 @@ function secState(k) {
   const p = P, st = styleOf(p.style.id);
   if (k === "content") return p.content.script.trim() || p.content.storyline.trim() || p.content.files.length ? "ok" : "warn";
   if (k === "style") return st && (!st.needsMode || p.style.mode) ? "ok" : "warn";
+  if (k === "look") return p.look?.base || p.look?.subject ? "ok" : "";
   if (k === "references") return p.references.length ? "ok" : "";
   if (k === "brand") return p.brandKit.id ? "ok" : "";
   if (k === "assets") return p.assets.length ? "ok" : "";
@@ -149,8 +168,8 @@ function viewComposer() {
   renderPane();
 }
 function renderPane() {
-  const f = { content: paneContent, style: paneStyle, references: paneRefs, brand: paneBrand, assets: paneAssets, audio: paneAudio, output: paneOutput, engine: paneEngine, extra: paneExtra }[sec];
-  $("#pane").innerHTML = f(); bindAll();
+  const f = { content: paneContent, style: paneStyle, look: () => lookPane(P), references: paneRefs, brand: paneBrand, assets: paneAssets, audio: paneAudio, output: paneOutput, engine: paneEngine, extra: paneExtra }[sec];
+  $("#pane").innerHTML = f(); bindAll(); if (sec === "look") bindLookPane(P, () => dirty());
   document.querySelectorAll(".sec").forEach((b) => b.classList.toggle("on", b.dataset.k === sec));
   document.querySelectorAll(".sec .st").forEach((s, i) => (s.className = "st " + secState(SECTIONS[i][0])));
 }
@@ -166,17 +185,26 @@ function paneContent() {
   <div class="field"><label>Storyline / scene direction</label><textarea data-bind="content.storyline" rows="6" placeholder="Scene-by-scene animation direction, mood, notes.">${esc(c.storyline)}</textarea></div>
   <div class="field"><label>Visual files or folders</label><div class="list" id="lst-files">${c.files.map((f, i) => fileItem(f, "content.files", i)).join("")}</div>${dropZone("content.files", "Drag files here, or")} <div><button class="btn sm" data-act="browseFolder" data-list="content.files">${ic("folder")} Add a folder…</button></div></div></div>`;
 }
+const STY_GROUPS = [["", "All"], ["uddhar", "Uddhar"], ["film", "Film styles"], ["combo", "My combos"], ["design", "Design styles"], ["mine", "Mine"]];
+const styGroup = (s) => (s.kind === "film" ? (s.group === "My combos" ? "combo" : "film") : /^cds-/.test(s.id) ? "design" : s.builtin ? "uddhar" : "mine");
 function paneStyle() {
   const st = styleOf(P.style.id);
-  return `<h2>Style</h2><p class="lead">Pick from your style library. A style carries its own rules; new ones come from Library → Styles or "Save as Style" on a finished video.</p>
-  <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(190px,1fr))">${S.library.styles.map((s) => {
+  if (sty.g === "" && !sty.touched) sty.g = st ? styGroup(st) : "uddhar";
+  const all = [...S.library.styles, ...S.film, ...(S.library.filmCombos || []).map(comboToStyle)];
+  const q = sty.q.trim().toLowerCase();
+  const list = all.filter((x) => (!sty.g || styGroup(x) === sty.g) && (!q || `${x.name} ${x.group || ""} ${x.rules || ""} ${x.desc || ""} ${x.cn || ""}`.toLowerCase().includes(q)));
+  const card = (s) => {
+    if (s.kind === "film") return filmCard(s, { act: "pickStyle", actions: false, on: P.style.id === s.id });
     const th = (s.thumbs && s.thumbs[P.style.mode]) || s.thumb;
-    return `<div class="stylecard glass ${P.style.id === s.id ? "on" : ""}" data-act="pickStyle" data-id="${s.id}"><div class="thumb">${th ? `<img src="${th}" alt="">` : ic("brush")}</div><b>${esc(s.name)}</b><span class="muted sm">${esc(s.desc || s.rules || "").slice(0, 110)}</span></div>`;
-  }).join("")}</div>
-  ${st?.needsMode ? `<div class="col" style="margin-top:20px"><div class="lbl">Mode — required for every Animation Story reel</div>
+    return `<div class="stylecard glass ${P.style.id === s.id ? "on" : ""}" data-act="pickStyle" data-id="${s.id}"><div class="thumb">${th ? `<img src="${th}" alt="">` : ic("brush")}${pv(s)}</div><b>${esc(s.name)}</b><span class="muted sm">${esc(s.desc || s.rules || "").slice(0, 110)}</span></div>`;
+  };
+  return `<h2>Style</h2><p class="lead">How the video is made: Uddhar styles, ${S.film.length} film styles, your combos from the Film Builder, and design styles. The colours come from the <b>Look &amp; Colour</b> section.</p>
+  <div class="row wrap" style="margin-bottom:12px"><div class="seg">${STY_GROUPS.map(([k, l]) => `<button class="${sty.g === k ? "on" : ""}" data-act="styg" data-k="${k}">${l}</button>`).join("")}</div><input type="search" class="grow" id="sty-q" placeholder="Search styles…" value="${esc(sty.q)}" style="max-width:260px"><button class="btn sm" data-act="go" data-to="film/builder">${ic("plus")} Film Builder</button></div>
+  <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(190px,1fr))">${list.map(card).join("") || '<p class="muted">No style matches.</p>'}</div>
+  ${st?.needsMode ? `<div class="col" style="margin-top:20px"><div class="lbl">Mode — required for every reel in this style</div>
     <div class="modes"><div class="mode light ${P.style.mode === "light" ? "on" : ""}" data-act="pickMode" data-m="light"><i></i><div><b>Light</b><div class="muted sm">Brand cream #FEEEE7 page, navy ink, white cards</div></div></div>
     <div class="mode dark ${P.style.mode === "dark" ? "on" : ""}" data-act="pickMode" data-m="dark"><i></i><div><b>Dark</b><div class="muted sm">Brand navy #101B49 page, cream cards and text</div></div></div></div></div>` : ""}
-  ${st ? `<div class="hint" style="margin-top:18px"><b>${esc(st.name)}</b> · ${esc(st.rules || "")}${st.spec ? `<br><span class="muted">Spec: ${esc(st.spec)}${st.skill ? " · skill " + esc(st.skill) : ""}</span>` : ""}</div>` : ""}
+  ${st ? `<div class="hint" style="margin-top:18px"><b>Chosen: ${esc(st.name)}</b> · ${esc((st.rules || "").slice(0, 400))}${st.spec ? `<br><span class="muted">Spec: ${esc(st.spec)}${st.skill ? " · skill " + esc(st.skill) : ""}</span>` : ""}${(st.needs || []).length ? `<br><b>✦ needs an image generator you bring</b>` : ""}</div>` : ""}
   <div class="field" style="margin-top:16px"><label>Project style notes (optional)</label><textarea data-bind="style.notes" rows="3" placeholder="e.g. keep the hero calmer, no screen shake">${esc(P.style.notes)}</textarea></div>`;
 }
 function paneRefs() {
@@ -246,7 +274,8 @@ async function review() {
   $("#overlay").innerHTML = `<div class="modal" data-act="closeModal"><div class="box glass" data-stop><h2>Brief Review</h2><p class="muted sm">Check everything Claude will use before it starts.</p>
     ${ck.errors.map((e) => `<div class="warnbox e">✖ ${esc(e)}</div>`).join("")}${ck.warns.map((e) => `<div class="warnbox w">⚠ ${esc(e)}</div>`).join("")}
     <div style="margin:14px 0">${Object.entries(groups).map(([g, its]) => its.map((i, n) => `<div class="chk"><span class="${i.ok ? "ok-i" : "bad-i"}">${i.ok ? "✔" : "✖"}</span><span class="muted">${n === 0 ? g : ""}</span><span style="word-break:break-all">${esc(i.label)}</span></div>`).join("")).join("")}</div>
-    <div class="row sp"><button class="btn ghost" data-act="closeModal">Back to editing</button><div class="row">${ef.gate && !hasSB ? '<span class="muted sm">Step 1 of 2: storyboard first</span>' : ""}<button class="btn pri" data-act="generate" data-kind="${ef.gate ? "storyboard" : "build"}" ${ck.ok ? "" : "disabled"}>${ic("bolt")} ${ef.gate ? "Generate storyboard" : "Generate reel"}</button></div></div></div></div>`;
+    ${ck.estimate ? `<div class="hint">From ${ck.estimate.runs} earlier run${ck.estimate.runs === 1 ? "" : "s"} of this project: about ${ck.estimate.avgMin.toFixed(0)} min and $${ck.estimate.avgCost.toFixed(2)} per generation.</div>` : ""}
+    <div class="row sp"><button class="btn ghost" data-act="closeModal">Back to editing</button><div class="row">${ef.gate && !hasSB ? '<span class="muted sm">Step 1 of 2: you review the frame sheet first</span>' : ""}<button class="btn pri" data-act="generate" data-kind="${ef.gate ? "storyboard" : "build"}" ${ck.ok ? "" : "disabled"}>${ic("bolt")} ${ef.gate ? "Generate frame sheet" : "Generate reel (no sheet)"}</button></div></div></div></div>`;
 }
 async function startGenerate(kind, extra = {}) {
   try { const r = await api(`/api/project/${P.id}/generate`, "POST", { kind, ...extra }); $("#overlay").innerHTML = ""; sel = r.n; tab = kind === "revise" ? "log" : "preview"; go(`p/${P.id}/result`); }
@@ -259,7 +288,7 @@ function viewResult() {
   const v = vSel(); sel = v?.n;
   const running = runInfo && runInfo.status === "running";
   $("#top").innerHTML = `<button class="btn sm ghost" data-act="go" data-to="p/${P.id}">← Composer</button><div class="grow"><h1>${esc(P.name)}</h1><div class="muted sm">${esc(styleOf(P.style.id)?.name || "")}${P.style.mode ? " · " + P.style.mode : ""} · ${P.versions.length} version${P.versions.length === 1 ? "" : "s"}</div></div>${running ? `<button class="btn danger" data-act="stop">Stop</button>` : ""}<span class="chip ${P.status}">${P.status}</span>`;
-  const tabs = [["preview", "Preview"], ["log", "Log"], ["versions", "Versions"], ["revise", "Revise"], ["export", "Export"]];
+  const tabs = [["preview", "Preview"], ["frames", "Frame sheet"], ["log", "Log"], ["versions", "Versions"], ["revise", "Revise"], ["export", "Export"]];
   const sbReady = v && v.status === "storyboard-ready";
   $("#view").innerHTML = `<div class="result"><div class="player glass">${playerHTML(v, running)}</div><div class="glass pane" style="min-width:0"><div class="tabs seg" style="display:flex;width:max-content">${tabs.map(([k, l]) => `<button class="${tab === k ? "on o" : ""}" data-act="tab" data-k="${k}">${l}</button>`).join("")}</div><div id="tabbody"></div></div></div>`;
   tabBody(); bindAll();
@@ -274,18 +303,16 @@ function playerHTML(v, running) {
 async function tabBody() {
   const el = $("#tabbody"); const v = vSel();
   if (tab === "preview") {
-    if (v?.status === "storyboard-ready") {
-      el.innerHTML = `<h2>Storyboard ready</h2><p class="lead">Read it, then approve to build the video, or revise first by editing the brief and generating again.</p><pre class="neu-in" id="sbtext" style="white-space:pre-wrap;padding:16px;max-height:46vh;overflow:auto;font:13px/1.55 var(--font)">Loading…</pre>
-      <div class="field" style="margin-top:12px"><label>Approval notes (optional)</label><textarea id="apprNote" rows="2" placeholder="e.g. make scene 4 shorter"></textarea></div><div class="row" style="margin-top:12px"><button class="btn pri" data-act="approve">${ic("bolt")} Approve &amp; build video</button><button class="btn ghost" data-act="go" data-to="p/${P.id}">Edit brief</button></div>`;
-      api(`/api/project/${P.id}/storyboard`).then((r) => { const t = $("#sbtext"); if (t) t.textContent = r.text || "(storyboard file not found)"; });
-      return;
-    }
+    if (v?.status === "storyboard-ready") { await sheetPane(el, true); return; }
     if (!v) { el.innerHTML = '<p class="muted">Nothing generated yet.</p>'; return; }
     const t = v.tokens || {};
     el.innerHTML = `<h2>Version ${v.n} · ${esc(v.status)}</h2>
     <div class="kv" style="margin:14px 0"><div><span class="xs muted">Active time</span><b>${dur(v.activeMs)}</b></div><div><span class="xs muted">Output tokens</span><b>${num(t.output)}</b></div><div><span class="xs muted">Input / cache</span><b>${num(t.input)} / ${num((t.cacheRead || 0) + (t.cacheWrite || 0))}</b></div><div><span class="xs muted">Claude turns</span><b>${v.turns ?? "—"}</b></div><div><span class="xs muted">Cost (API est.)</span><b>${v.cost != null ? "$" + (+v.cost).toFixed(2) : "—"}</b></div><div><span class="xs muted">GPU · quality</span><b style="font-size:15px">${esc(v.gpu || "—")} · ${esc(v.quality || "—")}</b></div></div>
     ${v.notes ? `<div class="hint">${esc(v.notes)}</div>` : ""}
     <div class="row wrap" style="margin-top:16px">${v.file ? `<a class="btn" href="/media/p/${P.id}/${v.file}" download="${esc(P.name)}-v${v.n}.mp4">${ic("dl")} Download MP4</a><button class="btn" data-act="saveStyle">${ic("brush")} Save as Style…</button><button class="btn" data-act="reveal" data-path="${esc((S.settings.dataDir + "/projects/" + P.id + "/" + v.file).replace(/\//g, "\\"))}">${ic("folder")} Show file</button>` : ""}</div>`;
+  } else if (tab === "frames") {
+    await sheetPane(el, v?.status === "storyboard-ready");
+    return;
   } else if (tab === "log") {
     el.innerHTML = `<h2>Log</h2><p class="lead">What Claude did: tools it used, decisions it narrated, and any errors.</p><div class="log" id="logbox"></div>`;
     logSince = 0; await pullLog(true);
@@ -303,6 +330,34 @@ async function tabBody() {
     <div class="kv"><div><span class="xs muted">Export folder</span><div class="sm" style="word-break:break-all;margin-top:4px">${esc(S.settings.exportDir)}</div></div><div><span class="xs muted">Drive folder</span><div class="sm" style="word-break:break-all;margin-top:4px">${esc(S.settings.driveDir || "not set (Settings)")}</div></div></div>
     <div class="row wrap" style="margin-top:16px"><button class="btn pri" data-act="export" ${v?.file ? "" : "disabled"}>${ic("dl")} Export v${v?.n ?? ""}</button><button class="btn" data-act="reveal" data-path="${esc(S.settings.exportDir)}">${ic("folder")} Open export folder</button>${v?.exported ? `<span class="muted sm">Last exported ${ago(v.exported.at)}</span>` : ""}</div>`;
   }
+  bindAll();
+}
+
+// ---------- frame sheet: the plan the user approves before anything is produced ----------
+async function sheetPane(el, approving) {
+  el.innerHTML = '<p class="muted">Loading the frame sheet…</p>';
+  const r = await api(`/api/project/${P.id}/frames`);
+  const t = lookOf(P) || effective("uddhar-light", "") || {};
+  if (!r.sheet) {
+    el.innerHTML = `<h2>${approving ? "Storyboard ready" : "Frame sheet"}</h2><p class="lead">${approving ? "Claude did not write a structured frame sheet this time, so here is the plain storyboard." : "No frame sheet has been produced for this project yet. It appears after the first “Generate frame sheet”."}</p>${approving ? `<pre class="neu-in" id="sbtext" style="white-space:pre-wrap;padding:16px;max-height:46vh;overflow:auto;font:13px/1.55 var(--font)">Loading…</pre><div class="field" style="margin-top:12px"><label>Approval notes (optional)</label><textarea id="apprNote" rows="2" placeholder="e.g. make scene 4 shorter"></textarea></div><div class="row" style="margin-top:12px"><button class="btn pri" data-act="approve">${ic("bolt")} Approve &amp; build video</button><button class="btn ghost" data-act="go" data-to="p/${P.id}">Edit brief</button></div>` : ""}`;
+    if (approving) api(`/api/project/${P.id}/storyboard`).then((x) => { const b = $("#sbtext"); if (b) b.textContent = x.text || "(storyboard file not found)"; });
+    bindAll(); return;
+  }
+  const sh = r.sheet, frames = sh.frames, total = frames.length; const notes = (P.frameNotes ||= []);
+  const note = (n) => notes.find((x) => x.n === n) || (notes.push({ n, text: "", remove: false }), notes[notes.length - 1]);
+  const kept = frames.filter((f) => !note(f.n).remove);
+  const secs = kept.reduce((a, f) => a + (+f.dur || 0), 0);
+  const card = (f) => { const nt = note(f.n); const img = f.stillUrl ? `<img src="${f.stillUrl}" alt="" loading="lazy">` : frameMock(t, { kicker: `${f.n} · ${String(f.scene || "").toUpperCase()}`.slice(0, 26), head: f.onScreen || f.scene, caption: String(f.narration || "").slice(0, 80), n: `${f.n} / ${total}`, lower: f.camera || "", sub: f.sound || "" });
+    return `<div class="frcard ${nt.remove ? "off" : ""}" id="fr-${f.n}"><div class="frimg">${img}<span class="frn">${f.n}</span></div>
+      <div class="frmeta"><b>${esc(f.scene || "Frame " + f.n)}</b>${f.t ? ` <span class="muted sm">${esc(f.t)} · ${esc(f.dur || "")}s</span>` : ""}${f.narration ? `<p class="frnar">“${esc(f.narration)}”</p>` : ""}${f.visual ? `<p class="sm">${esc(f.visual)}</p>` : ""}<div class="frchips">${f.camera ? `<span class="chip">${esc(f.camera)}</span>` : ""}${f.sound ? `<span class="chip">♪ ${esc(f.sound)}</span>` : ""}</div>
+      <input type="text" data-fn="${f.n}" placeholder="Comment on this frame (optional)" value="${esc(nt.text || "")}"><label class="row sm" style="gap:8px;margin-top:6px"><span class="sw"><input type="checkbox" data-fr="${f.n}" ${nt.remove ? "checked" : ""}><span></span></span> Remove this frame</label></div></div>`; };
+  el.innerHTML = `<h2>${approving ? "Frame sheet: approve before producing" : "Frame sheet"} <span class="muted sm">(v${r.n})</span></h2><p class="lead">${esc(sh.logline || "")} <span class="muted">· ${total} frames · ${sh.totalSec ? Math.round(sh.totalSec) + " s planned" : ""}${kept.length !== total ? ` · ${kept.length} kept (≈ ${Math.round(secs)} s)` : ""}</span></p>
+    ${(sh.openQuestions || []).length ? `<div class="warnbox w">Claude is unsure about: ${(sh.openQuestions || []).map(esc).join(" · ")}. Say what you want in the notes below.</div>` : ""}
+    <div class="frgrid">${frames.map(card).join("")}</div>
+    ${approving ? `<div class="field" style="margin-top:14px"><label>Notes for the whole reel (optional)</label><textarea id="apprNote" rows="2" placeholder="e.g. make the hook shorter, keep the ending calm"></textarea></div>
+    <div class="row wrap" style="margin-top:12px;position:sticky;bottom:0;padding:10px 0;background:linear-gradient(transparent,rgba(16,27,73,.92) 40%)"><button class="btn pri" data-act="approve">${ic("bolt")} Approve &amp; build video</button><button class="btn" data-act="redraft">${ic("note")} Redraft the sheet with my comments</button><button class="btn ghost" data-act="go" data-to="p/${P.id}">Edit brief</button><span class="muted sm grow" style="text-align:right">Nothing is rendered until you approve.</span></div>` : ""}`;
+  el.querySelectorAll("[data-fn]").forEach((i) => (i.oninput = () => { note(+i.dataset.fn).text = i.value; dirty(); }));
+  el.querySelectorAll("[data-fr]").forEach((i) => (i.onchange = () => { note(+i.dataset.fr).remove = i.checked; document.getElementById("fr-" + i.dataset.fr)?.classList.toggle("off", i.checked); dirty(); }));
   bindAll();
 }
 function drawCmp() {
@@ -338,7 +393,7 @@ function viewLibrary() {
 function libBody() {
   const el = $("#libbody"); const L = S.library;
   if (libTab === "styles") {
-    el.innerHTML = `<div class="toolbar"><button class="btn pri" data-act="editStyle" data-id="">${ic("plus")} New style from reference</button></div><div class="grid">${L.styles.map((s) => `<div class="card glass" data-act="editStyle" data-id="${s.id}"><div class="thumb">${s.thumb ? `<img src="${s.thumb}" alt="">` : ic("brush")}<span class="badge chip">${s.builtin ? "built-in" : "mine"}${s.mode ? " · " + s.mode : ""}</span></div><div class="t">${esc(s.name)}</div><div class="muted sm">${esc((s.desc || s.rules || "").slice(0, 120))}</div></div>`).join("")}</div>`;
+    el.innerHTML = `<div class="toolbar"><button class="btn pri" data-act="editStyle" data-id="">${ic("plus")} New style from reference</button></div><div class="grid">${L.styles.map((s) => `<div class="card glass" data-act="editStyle" data-id="${s.id}"><div class="thumb">${s.thumb ? `<img src="${s.thumb}" alt="">` : ic("brush")}${pv(s)}<span class="badge chip">${s.builtin ? "built-in" : "mine"}${s.mode ? " · " + s.mode : ""}</span></div><div class="t">${esc(s.name)}</div><div class="muted sm">${esc((s.desc || s.rules || "").slice(0, 120))}</div></div>`).join("")}</div>`;
   } else if (libTab === "brandKits") {
     el.innerHTML = `<div class="toolbar"><button class="btn pri" data-act="editKit" data-id="">${ic("plus")} New brand kit</button></div><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">${L.brandKits.map((k) => `<div class="card glass" data-act="editKit" data-id="${k.id}"><div class="row"><b class="t grow">${esc(k.name)}</b><span class="chip">${k.builtin ? "built-in" : "mine"}</span></div><div class="palette">${(k.colors || []).map((c) => `<i style="background:${c}"></i>`).join("")}</div><div class="muted sm">${esc((k.fonts || []).join(" · "))}<br>Logo ${esc(k.logoPosition || "top-left")}, ${k.logoSize || 120}px</div></div>`).join("")}</div>`;
   } else {
@@ -349,7 +404,7 @@ function libBody() {
   bindAll();
 }
 const saveLib = async () => { S.library = await api("/api/library", "PUT", S.library); };
-function modal(html) { $("#overlay").innerHTML = `<div class="modal" data-act="closeModal"><div class="box glass" data-stop>${html}</div></div>`; bindAll(); }
+function modal(html, cls = "") { $("#overlay").innerHTML = `<div class="modal" data-act="closeModal"><div class="box glass ${cls}" data-stop>${html}</div></div>`; bindAll(); }
 function editStyle(id) {
   const s = id ? { ...styleOf(id) } : { id: "", name: "", rules: "", refs: [], builtin: false };
   window._es = s;
@@ -387,8 +442,10 @@ function viewSettings() {
     <div class="two"><div class="field"><label>Thinking effort</label><select data-root="s" data-bind="effort">${[["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"]].map(([v, l]) => `<option value="${v}" ${g.effort === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
     <div class="field"><label>Permission mode</label><select data-root="s" data-bind="permission"><option value="acceptEdits" ${g.permission === "acceptEdits" ? "selected" : ""}>Accept edits (safer)</option><option value="bypassPermissions" ${g.permission === "bypassPermissions" ? "selected" : ""}>Bypass all prompts (fully automatic)</option></select></div></div>
     <div class="field"><label>Max run time (minutes)</label><input type="number" data-root="s" data-bind="maxMinutes" value="${g.maxMinutes}"></div>
-    ${sw("gate", "Storyboard approval gate", "Stop at the storyboard and wait for your approval before building.")}${sw("keepLogs", "Keep run logs", "Saved in each version folder.")}${sw("autoExport", "Export automatically when a video finishes")}</div>
+    ${sw("gate", "Frame-sheet approval gate (recommended)", "Every reel first produces a frame sheet (all key frames with narration and visuals); nothing is rendered until you approve it.")}${sw("keepLogs", "Keep run logs", "Saved in each version folder.")}${sw("autoExport", "Export automatically when a video finishes")}</div>
   <div class="col"><div class="glass pane col"><h2>Folders</h2>${fld("dataDir", "Data folder (projects, library, settings)")}${fld("exportDir", "Export folder")}${fld("driveDir", "Google Drive root folder (optional)", "e.g. G:\\My Drive\\Projects_Shahriar")}<div class="field"><label>Drive subfolder for video projects</label><input type="text" data-root="s" data-bind="driveSub" value="${esc(g.driveSub ?? "Video Projects")}" placeholder="Video Projects"></div>${fld("claudePath", "Claude Code CLI path (optional)", "auto-detected")}<button class="btn" data-act="reveal" data-path="${esc(g.dataDir)}">${ic("folder")} Open data folder</button></div>
+  <div class="glass pane col"><h2>Film engine (Lemo-Opuscar)</h2><div class="muted sm">${e.lemo?.ready ? `Library found · ${e.lemo.deps ? "film tools installed" : "film tools NOT installed yet"}` : "Library not found"}. Film styles use this folder for their STYLE.md, directing guides and render tools.</div>${fld("lemoDir", "Library folder (blank = Uddhar\\Styles\\Lemo-Opuscar)", e.lemo?.dir || "")}
+  <div class="row wrap"><button class="btn" data-act="lemoSetup">${ic("dl")} ${e.lemo?.ready ? "Install / update film tools" : "Download library + install tools"}</button><span class="muted sm">Node packages, a headless browser and Python tools (a few minutes, a few hundred MB). Claude also does this on the first film if you skip it.</span></div><pre class="neu-in" id="lemolog" style="white-space:pre-wrap;padding:10px;max-height:150px;overflow:auto;font:11.5px/1.45 Consolas,monospace;display:none"></pre></div>
   <div class="glass pane col"><h2>This PC</h2><div class="kv"><div><span class="xs muted">Claude Code</span><b style="font-size:14px">${esc(e.claudeVersion || (e.claude ? "found" : "missing"))}</b></div><div><span class="xs muted">Node</span><b style="font-size:14px">${esc(e.node)}</b></div><div><span class="xs muted">FFmpeg</span><b style="font-size:14px">${e.ffmpeg ? "found" : "missing"}</b></div><div><span class="xs muted">Git Bash</span><b style="font-size:14px">${e.bash ? "found" : "missing"}</b></div><div><span class="xs muted">Engine</span><b style="font-size:14px">${e.engineReady ? "ready" : "run npm install"}</b></div><div><span class="xs muted">App</span><b style="font-size:14px">v${esc(e.version)} · by Kazi Md. Shahriar</b></div></div>
   <div class="row wrap"><button class="btn" data-act="update">Check for updates</button><button class="btn danger" data-act="quit">Quit app</button></div><div class="muted sm" style="word-break:break-all">Engine folder: ${esc(e.engine)}</div></div></div></div>`;
 }
@@ -426,14 +483,50 @@ function addPaths(list, paths, kind) {
   else if (list === "assets") P.assets.push(...paths.map((p) => ({ path: p, kind: kindOf(p) === "audio" ? "sfx" : kindOf(p) === "video" ? "broll" : "sticker", use: "" })));
   dirty(); renderPane();
 }
+
+// ---------- v2 helpers: set look, "use in project", quick jump ----------
+function setLook(patch) { P.look = { base: "", subject: "", illustration: "", ...(P.look || {}), ...patch }; if ("subject" in patch) P.subject = patch.subject || ""; dirty(); renderPane(); }
+function useIn(kind, id, id2) {
+  const what = kind === "look" ? `look “${esc(lookById(id)?.name || id)}”` : kind === "film" ? `style “${esc(styleOf(id)?.name || id)}”` : `film combo and look`;
+  window._use = { kind, id, id2 };
+  modal(`<h2>Use ${what}</h2><div class="col" style="margin-top:12px"><div class="field"><label>In which project?</label><select id="useProj"><option value="">New project…</option>${S.projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select></div><div class="field" id="useNewF"><label>New project name</label><input type="text" id="useNew" placeholder="Name"></div><div class="row sp"><button class="btn ghost" data-act="closeModal">Cancel</button><button class="btn pri" data-act="doUse">Apply</button></div></div>`);
+  const sel = $("#useProj"); sel.onchange = () => { $("#useNewF").style.display = sel.value ? "none" : ""; };
+  if (S.projects.length) { sel.value = S.projects[0].id; sel.onchange(); }
+}
+async function doUse() {
+  const u = window._use; let pid = $("#useProj").value;
+  if (!pid) { const r = await api("/api/projects", "POST", { name: $("#useNew").value.trim() || "Untitled reel" }); pid = r.id; }
+  const r = await api("/api/project/" + pid); const q = r.project;
+  if (q.locked) throw new Error("That project is locked.");
+  q.look = { base: "", subject: "", illustration: "", ...(q.look || {}) };
+  if (u.kind === "look") q.look.base = u.id; else { q.style.id = u.id; q.style.mode = ""; if (u.kind === "both") q.look.base = u.id2; }
+  await api("/api/project/" + pid, "PUT", q); $("#overlay").innerHTML = ""; sec = u.kind === "look" ? "look" : "style"; sty.touched = false; sty.g = ""; go("p/" + pid); toast("Applied");
+}
+function palette() {
+  const items = [["Projects", "", "home"], ["Library", "library", "lib"], ["Styles Lab · looks", "lab/gallery", "palette"], ["Styles Lab · mixer", "lab/mix", "palette"], ["Styles Lab · subject colours", "lab/subjects", "palette"], ["Film Styles · browse", "film/browse", "film"], ["Film Builder", "film/builder", "film"], ["Review Desk", "desk", "desk"], ["Guide", "guide", "note"], ["Settings", "settings", "cog"], ...S.projects.map((p) => ["Project: " + p.name, "p/" + p.id, "file"])];
+  window._pal = items; modal(`<input type="search" id="palQ" placeholder="Jump to a project or page…" autofocus><div id="palL" class="pallist"></div>`, "pal");
+  const draw = () => { const q = $("#palQ").value.toLowerCase(); const l = items.filter((x) => x[0].toLowerCase().includes(q)).slice(0, 9); $("#palL").innerHTML = l.map((x, i) => `<button class="nav ${i === 0 ? "on" : ""}" data-act="palGo" data-to="${x[1]}">${ic(x[2])}<span>${esc(x[0])}</span></button>`).join("") || '<p class="muted">Nothing found.</p>'; };
+  $("#palQ").oninput = draw; $("#palQ").onkeydown = (e) => { if (e.key === "Enter") { const b = $("#palL .nav"); if (b) b.click(); } }; draw(); $("#palQ").focus();
+}
+document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); palette(); } else if (e.key === "Escape" && $("#overlay").innerHTML) $("#overlay").innerHTML = ""; });
+initLab({ get S() { return S; }, api, esc, ic, toast, modal, closeModal: () => { $("#overlay").innerHTML = ""; }, go, refresh, P: () => P, setLook, useIn });
+
 const act = {
+  ...labActions,
+  doUse, palette, palGo: (t) => { $("#overlay").innerHTML = ""; go(t.dataset.to); },
   go: (t) => go(t.dataset.to),
   open: (t) => go("p/" + t.dataset.id),
   sec: (t) => { sec = t.dataset.k; renderPane(); },
   tab: (t) => { tab = t.dataset.k; document.querySelectorAll("[data-act=tab]").forEach((b) => b.classList.toggle("on", b.dataset.k === tab)); document.querySelectorAll("[data-act=tab]").forEach((b) => b.classList.toggle("o", b.dataset.k === tab)); tabBody(); if (tab === "log" && runInfo?.status === "running") startPoll(); },
   closeModal: () => { $("#overlay").innerHTML = ""; },
-  newProject: () => modal(`<h2>New project</h2><div class="col" style="margin-top:12px"><div class="field"><label>Name</label><input type="text" id="npName" placeholder="e.g. EP03 Pigeonhole Principle" autofocus></div><div class="field"><label>Start from</label><select id="npFrom"><option value="">Blank project</option>${S.projects.map((p) => `<option value="${p.id}">Duplicate: ${esc(p.name)}</option>`).join("")}</select></div><div class="row sp"><button class="btn ghost" data-act="closeModal">Cancel</button><button class="btn pri" data-act="createProject">Create</button></div></div>`),
-  createProject: async () => { const name = $("#npName").value.trim() || "Untitled reel"; const p = await api("/api/projects", "POST", { name, from: $("#npFrom").value || undefined }); $("#overlay").innerHTML = ""; sec = "content"; go("p/" + p.id); },
+  newProject: () => { window._np = { tpl: "blank", subject: "" }; modal(`<h2>New project</h2><div class="col" style="margin-top:12px"><div class="field"><label>Name</label><input type="text" id="npName" placeholder="e.g. EP03 Pigeonhole Principle" autofocus></div>
+    <div class="field"><label>Start from a template</label><div class="tplgrid">${TEMPLATES.map((t) => `<div class="tpl ${t.id === "blank" ? "on" : ""}" data-act="npTpl" data-id="${t.id}"><b>${t.name}</b><span class="muted sm">${t.desc}</span></div>`).join("")}</div></div>
+    <div class="field"><label>Subject colour (optional)</label><div class="subjchips"><button class="tc on" data-act="npSubj" data-v="">None</button>${S.subjects.map((x) => `<button class="tc subj" data-act="npSubj" data-v="${x.id}"><i style="background:${x.accent}"></i>${esc(x.short)}</button>`).join("")}</div></div>
+    <div class="field"><label>Or duplicate an existing project</label><select id="npFrom"><option value="">No, use the template</option>${S.projects.map((p) => `<option value="${p.id}">Duplicate: ${esc(p.name)}</option>`).join("")}</select></div>
+    <div class="row sp"><button class="btn ghost" data-act="closeModal">Cancel</button><button class="btn pri" data-act="createProject">Create</button></div></div>`); },
+  npTpl: (t) => { window._np.tpl = t.dataset.id; document.querySelectorAll(".tpl").forEach((x) => x.classList.toggle("on", x === t)); },
+  npSubj: (t) => { window._np.subject = t.dataset.v; t.parentElement.querySelectorAll(".tc").forEach((x) => x.classList.toggle("on", x === t)); },
+  createProject: async () => { const name = $("#npName").value.trim() || "Untitled reel"; const tpl = TEMPLATES.find((t) => t.id === window._np.tpl) || TEMPLATES[0]; const init = JSON.parse(JSON.stringify(tpl.init || {})); const sj = window._np.subject; if (sj) { init.subject = sj; init.look = { ...(init.look || { base: "uddhar-light" }), subject: sj }; } const p = await api("/api/projects", "POST", { name, from: $("#npFrom").value || undefined, init: $("#npFrom").value ? undefined : init }); $("#overlay").innerHTML = ""; sec = "content"; go("p/" + p.id); },
   dupProject: async (t, e) => { e.stopPropagation(); const src = S.projects.find((p) => p.id === t.dataset.id); const p = await api("/api/projects", "POST", { name: src.name + " (copy)", from: src.id }); toast("Duplicated"); go("p/" + p.id); },
   delProject: (t, e) => { e.stopPropagation(); const p = S.projects.find((x) => x.id === t.dataset.id); modal(`<h2>Delete “${esc(p.name)}”?</h2><p class="muted">It moves to a hidden trash folder inside the projects folder; nothing else is touched.</p><div class="row sp"><button class="btn ghost" data-act="closeModal">Cancel</button><button class="btn pri" data-act="confirmDel" data-id="${p.id}">Delete project</button></div>`); },
   confirmDel: async (t) => { await api("/api/project/" + t.dataset.id, "DELETE"); $("#overlay").innerHTML = ""; render(); },
@@ -442,7 +535,9 @@ const act = {
   showBrief: async () => { const r = await api(`/api/project/${P.id}/brief`); modal(`<h2>Brief sent to Claude</h2><pre class="neu-in" style="white-space:pre-wrap;padding:14px;max-height:60vh;overflow:auto;font:12.5px/1.5 Consolas,monospace">${esc(r.text)}</pre><div class="row sp" style="margin-top:12px"><button class="btn" data-act="copyBrief">${ic("copy")} Copy</button><button class="btn ghost" data-act="closeModal">Close</button></div>`); window._brief = r.text; },
   copyBrief: () => navigator.clipboard.writeText(window._brief || "").then(() => toast("Copied")),
   review, generate: (t) => startGenerate(t.dataset.kind),
-  approve: () => startGenerate("build", { approvalNote: ($("#apprNote")?.value || "").trim() }),
+  approve: () => startGenerate("build", { approvalNote: ($("#apprNote")?.value || "").trim(), frameNotes: (P.frameNotes || []).filter((x) => x.remove || (x.text || "").trim()) }),
+  redraft: () => { const fb = (P.frameNotes || []).filter((x) => (x.text || "").trim() || x.remove).map((x) => ({ n: x.n, text: x.remove ? "Remove this frame. " + (x.text || "") : x.text })); const g = ($("#apprNote")?.value || "").trim(); if (g) fb.push({ n: 0, text: g }); if (!fb.length) return toast("Write at least one comment first", true); startGenerate("storyboard", { feedback: fb, frameNotes: [] }); },
+  styg: (t) => { sty.g = t.dataset.k; sty.touched = true; renderPane(); },
   stop: async () => { await api(`/api/project/${P.id}/stop`, "POST", {}); toast("Stopping…"); },
   pickStyle: (t) => { P.style.id = t.dataset.id; const s = styleOf(t.dataset.id); if (!s?.needsMode) P.style.mode = ""; else if (s.mode) P.style.mode = s.mode; dirty(); renderPane(); },
   pickMode: (t) => { P.style.mode = t.dataset.m; dirty(); renderPane(); },
@@ -482,6 +577,7 @@ const act = {
   libRm: async (t) => { S.library[t.dataset.k].splice(+t.dataset.i, 1); await saveLib(); libBody(); },
   setS: (t) => { S.settings[t.dataset.k] = t.dataset.v; saveSettings(); viewSettings(); bindAll(); renderRail(); },
   pickFolder: async (t) => { const k = t.dataset.k; const r = await api("/api/browse", "POST", k === "claudePath" ? { kind: "file", filter: "Claude|claude.exe;claude.cmd|All files|*.*" } : { kind: "folder" }); if (r.paths[0]) { S.settings[k] = r.paths[0]; saveSettings(); viewSettings(); bindAll(); } },
+  lemoSetup: async () => { const lg = $("#lemolog"); lg.style.display = "block"; lg.textContent = "Starting…"; await api("/api/lemo/setup", "POST", {}); const tick = async () => { const r = await api("/api/lemo"); const b = $("#lemolog"); if (!b) return; b.textContent = (r.job?.lines || []).join("\n"); b.scrollTop = b.scrollHeight; if (r.job?.status === "running") setTimeout(tick, 2000); else { toast(r.job?.status === "done" ? "Film tools installed" : "Setup ended: " + (r.job?.status || ""), r.job?.status !== "done"); await refresh(); } }; tick(); },
   update: async () => { const r = await api("/api/update", "POST", {}); toast(r.message); },
   quit: async () => { await api("/api/quit", "POST", {}).catch(() => {}); document.body.innerHTML = '<div style="padding:40px;color:#FEEEE7;font:16px sans-serif">Claude Video Maker has stopped. You can close this window.</div>'; },
 };
@@ -491,3 +587,7 @@ document.addEventListener("click", (e) => {
   const f = act[t.dataset.act]; if (f) { Promise.resolve(f(t, e)).catch((er) => toast(er.message, true)); }
 });
 render();
+
+// hover to play a style's preview video
+document.addEventListener("mouseover", (e) => { const t = e.target.closest?.(".thumb"); const v = t?.querySelector("video.pv"); if (v && v.paused) { v.play().catch(() => {}); t.classList.add("pvon"); } });
+document.addEventListener("mouseout", (e) => { const t = e.target.closest?.(".thumb"); if (t && !t.contains(e.relatedTarget)) { const v = t.querySelector("video.pv"); if (v) { v.pause(); v.currentTime = 0; t.classList.remove("pvon"); } } });
