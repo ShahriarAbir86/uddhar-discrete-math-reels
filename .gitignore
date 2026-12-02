@@ -48,3 +48,7 @@ episodes/EP01-*story-dark/src/assets/voiceover.mp3
 episodes/EP01-*story-dark/qa/render_*.log
 episodes/EP01-*story-dark/qa/render_*.time
 dist/
+
+# Big local episode and examples (not part of the app)
+episodes/CVM-dsa-guide/
+examples/

@@ -1,11 +1,11 @@
-# Claude Video Maker v1 installer. Run via Install-Claude-Video-Maker.cmd (double-click).
+# Claude Video Maker v2 installer. Run via Install-Claude-Video-Maker.cmd (double-click).
 # Checks the tools, installs the render engine's packages, and creates Desktop + Start Menu shortcuts.
 param([switch]$NoShortcut)
 $ErrorActionPreference = "Stop"
 $app = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = (Resolve-Path (Join-Path $app "..")).Path
 function Have($c) { [bool](Get-Command $c -ErrorAction SilentlyContinue) }
-Write-Host "`nClaude Video Maker v1: setup" -ForegroundColor Cyan
+Write-Host "`nClaude Video Maker v2: setup" -ForegroundColor Cyan
 Write-Host "Engine folder: $repo`n"
 $missing = @()
 if (-not (Have "node")) { $missing += "Node.js LTS    -> winget install OpenJS.NodeJS.LTS" }
